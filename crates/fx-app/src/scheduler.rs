@@ -1,6 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -52,6 +52,8 @@ pub struct Scheduler {
     db: Arc<Mutex<Option<Db>>>,
     owner: Arc<AtomicIsize>,
     threads: usize,
+    /// Numéro des relectures de lecteurs, dans l'ordre des demandes.
+    drives_seq: AtomicU64,
 }
 
 impl Scheduler {
@@ -81,6 +83,7 @@ impl Scheduler {
             db: Arc::new(Mutex::new(db)),
             owner: Arc::new(AtomicIsize::new(0)),
             threads: io_threads + 2,
+            drives_seq: AtomicU64::new(0),
         })
     }
 
@@ -396,7 +399,13 @@ impl Scheduler {
                 out.send(Msg::ClipboardFiles { dest, files, cut });
             }),
             Effect::LoadDrives => {
-                self.io(move || out.send(Msg::DrivesLoaded(fx_win::sys::drives())))
+                let seq = self.drives_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                self.io(move || {
+                    out.send(Msg::DrivesLoaded {
+                        seq,
+                        drives: fx_win::sys::drives(),
+                    });
+                });
             }
             Effect::LoadKnownFolders => self.shell.spawn(move || {
                 let known = fx_win::sys::KnownFolder::ALL
@@ -606,6 +615,30 @@ impl Scheduler {
             }
             Effect::LoadWsl => self.io(move || {
                 out.send(Msg::WslLoaded(fx_win::sys::wsl_distributions()));
+            }),
+            // Thread temporaire : la mesure d'un gros dossier peut durer des minutes, elle
+            // n'occupe pas le pool d'I/O ; annulée dès que la sélection change.
+            Effect::MeasureDirs {
+                serial,
+                dirs,
+                cancel,
+            } => spawn_temp("fx-size", move || {
+                let every = std::time::Duration::from_millis(150);
+                let o = out.clone();
+                let total = fx_fs::measure::measure(&dirs, &cancel, every, |t| {
+                    o.send(Msg::DirsMeasured {
+                        serial,
+                        bytes: t.size,
+                        done: false,
+                    });
+                });
+                if let Some(t) = total {
+                    out.send(Msg::DirsMeasured {
+                        serial,
+                        bytes: t.size,
+                        done: true,
+                    });
+                }
             }),
             Effect::ListSubdirs {
                 generation,
@@ -859,6 +892,11 @@ fn persist(paths: &Paths, db: &Mutex<Option<Db>>, p: Persist, out: &Outbox) {
                 Persist::ForgetVisits(paths) => db.remove_visits(&paths),
                 Persist::ClearVisits => db.clear_visits(),
                 Persist::LoadVisits => db.visits().map(|v| out.send(Msg::VisitsLoaded(v))),
+                Persist::ClosedTab(p) => db.push_closed_tab(&p),
+                Persist::ReopenedTab(p) => db.remove_closed_tab(&p),
+                Persist::LoadClosedTabs => {
+                    db.closed_tabs().map(|t| out.send(Msg::ClosedTabsLoaded(t)))
+                }
                 Persist::Settings(_) | Persist::Session(_) => Ok(()),
             }
             .map_err(|e| e.to_string())

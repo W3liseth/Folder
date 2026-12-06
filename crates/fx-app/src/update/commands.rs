@@ -85,6 +85,7 @@ pub fn run(state: &mut AppState, id: CommandId) -> Vec<Effect> {
         }
         StatusCenter => {
             state.show_status_center = !state.show_status_center;
+            state.status_center_auto = false;
             state.show_search = false;
             state.show_palette = false;
             state.git_menu = None;

@@ -407,6 +407,94 @@ pub fn gradient_bar(ui: &Ui, rect: Rect, fraction: f32, color: Color32, track: C
     }
 }
 
+/// Couleur de l'espace utilisé d'un lecteur, comme dans l'Explorateur : accent, rouge
+/// seulement au-delà de 90 %.
+pub fn space_color(used: f32, pal: &Palette) -> Color32 {
+    if used > 0.9 { pal.danger } else { pal.accent }
+}
+
+/// Jauge d'espace des lecteurs, aspect « verre », aux angles presque droits : piste en
+/// creux, remplissage dans la couleur exacte (accent choisi par l'utilisateur), reflet
+/// léger sur sa moitié haute, liseré sombre en bas et léger halo de sa couleur. Le
+/// remplissage glisse vers sa valeur (150 ms, clé `id`).
+///
+/// Remplissage aux bords droits : dégradés en maillage (dont les bords ne sont pas lissés)
+/// sans défaut visible.
+pub fn space_bar(ui: &Ui, id: egui::Id, rect: Rect, used: f32, pal: &Palette) {
+    let animated = ui
+        .ctx()
+        .animate_value_with_time(id, used.clamp(0.0, 1.0), 0.15);
+    glass_bar(ui, rect, animated, space_color(animated, pal), pal);
+}
+
+/// Barre « verre » de [`space_bar`] dans la couleur `color` (progression des opérations).
+pub fn glass_bar(ui: &Ui, rect: Rect, used: f32, color: Color32, pal: &Palette) {
+    let used = used.clamp(0.0, 1.0);
+    let p = ui.painter();
+    let h = rect.height();
+    let cr = CornerRadius::same(if h >= 6.0 { 2 } else { 1 });
+    let (track, edge) = if pal.dark {
+        (Color32::from_white_alpha(20), Color32::from_black_alpha(70))
+    } else {
+        (Color32::from_black_alpha(16), Color32::from_black_alpha(24))
+    };
+    p.rect_filled(rect, cr, track);
+    if h >= 3.0 {
+        p.rect_stroke(rect, cr, Stroke::new(1.0, edge), StrokeKind::Inside);
+    }
+    if used <= 0.0 {
+        return;
+    }
+    let w = (rect.width() * used).max(2.0);
+    let fill = Rect::from_min_size(rect.min, vec2(w, h));
+    if h >= 3.0 {
+        glow(
+            ui,
+            fill,
+            1.0,
+            color.gamma_multiply(0.32),
+            (h * 1.5).min(8.0),
+        );
+    }
+    p.rect_filled(fill, 0.0, color);
+    let white = |a: u8| Color32::from_white_alpha(a);
+    if h >= 4.0 {
+        // Verre discret, pour que la couleur reste celle choisie : reflet qui s'efface vers
+        // le milieu, légère ombre vers le bas, liseré clair en haut et sombre en bas.
+        let mid = fill.top() + (h * 0.5).round();
+        let (a, b) = if pal.dark { (62, 8) } else { (80, 10) };
+        vgradient(
+            ui,
+            Rect::from_min_max(fill.min, pos2(fill.right(), mid)),
+            white(a),
+            white(b),
+        );
+        vgradient(
+            ui,
+            Rect::from_min_max(pos2(fill.left(), mid), fill.max),
+            Color32::TRANSPARENT,
+            Color32::from_black_alpha(26),
+        );
+        p.rect_filled(
+            Rect::from_x_y_ranges(fill.x_range(), fill.top()..=fill.top() + 1.0),
+            0.0,
+            white(if pal.dark { 95 } else { 120 }),
+        );
+        p.rect_filled(
+            Rect::from_min_max(pos2(fill.left(), fill.bottom() - 1.0), fill.max),
+            0.0,
+            Color32::from_black_alpha(36),
+        );
+    } else {
+        // Jauge fine : reflet d'un point sur le haut.
+        p.rect_filled(
+            Rect::from_x_y_ranges(fill.x_range(), rect.top()..=rect.top() + 1.0),
+            0.0,
+            white(if pal.dark { 110 } else { 140 }),
+        );
+    }
+}
+
 /// Curseur de réglage opaque (style Windows 11) : piste pleine, partie active en dégradé
 /// d'accent, poignée pleine dont le point d'accent grossit au survol, valeur affichée à droite.
 /// Glisser, cliquer, molette ou flèches (au focus) ; la valeur est arrondie au pas.

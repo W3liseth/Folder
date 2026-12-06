@@ -62,6 +62,8 @@ pub struct Settings {
     pub drive_bar: f32,
     pub folders_first: bool,
     pub confirm_delete: bool,
+    /// Ouvre le centre d'état au début d'une copie, d'un déplacement ou d'une suppression.
+    pub status_center_on_ops: bool,
     pub show_thumbnails: bool,
     pub default_layout: Layout,
     /// Taille des icônes en vue Grandes icônes (points).
@@ -111,6 +113,7 @@ impl Default for Settings {
             drive_bar: 3.0,
             folders_first: true,
             confirm_delete: true,
+            status_center_on_ops: true,
             show_thumbnails: true,
             default_layout: Layout::Details,
             grid_size: 96,

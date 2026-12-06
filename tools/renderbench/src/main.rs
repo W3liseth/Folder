@@ -22,6 +22,8 @@
 //!
 //! `--disk <dossier>` : vue « Analyser l'espace » (cf. `disk.rs`).
 //!
+//! `--page accueil|ce-pc|acces-rapide` : page d'accueil ou d'une catégorie (cf. `page.rs`).
+//!
 //! `--verify` : défilements variés (bas, haut, petits pas, arrêts), survol, clics, Ctrl+A et
 //! menu contextuel simulés ; chaque image du mode partiel est comparée pixel à pixel à un
 //! rendu complet. Code de sortie 1 au moindre écart.
@@ -96,10 +98,14 @@ impl Mode {
 }
 
 mod disk;
+mod page;
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--disk") {
         return disk::main();
+    }
+    if std::env::args().any(|a| a == "--page") {
+        return page::main();
     }
     let (tree, frames, verify, acrylic, panes, moves) = parse_args()?;
     if verify {

@@ -472,7 +472,7 @@ pub struct Pane {
 | Thread | Rôle |
 |---|---|
 | UI (1) | egui/winit, COM STA (requis pour drag-drop OLE, menus contextuels, presse-papiers) |
-| Pool I/O (2–4) | énumération, tailles de dossiers, propriétés étendues |
+| Pool I/O (2–4) | énumération, tailles de dossiers, propriétés étendues (la taille des dossiers sélectionnés, parfois longue, a son thread temporaire `fx-size`) |
 | Pool shell (1–2, STA) | icônes, miniatures (`IShellItemImageFactory`), aperçus shell |
 | Watcher (1) | toutes les surveillances `ReadDirectoryChangesW` via un seul IOCP |
 | Opérations (1 par opération active, max 3) | `IFileOperation` (STA) ; les suivantes sont mises en file |
@@ -608,7 +608,7 @@ pub trait Action: Send + Sync {
 ├───────────┬───────────────────────────────────────────┬─────────────┤
 │ Sidebar   │ Liste virtualisée (Détails/Liste/Grille)  │ Volet info/ │
 │ Épinglés  │  Nom          Modifié       Type   Taille │ aperçu      │
-│ Lecteurs  │  ...                                      │ (optionnel) │
+│ Ce PC     │  ...                                      │ (optionnel) │
 │ Étiquettes│                                           │             │
 ├───────────┴───────────────────────────────────────────┴─────────────┤
 │ Barre d'état : 1 245 éléments · 3 sélectionnés (12,4 Mo)            │
@@ -681,6 +681,12 @@ pub trait Action: Send + Sync {
 | Étiquettes | SQLite `folder.db`, tables `tags`, `tagged(file_id, volume_serial, path, tag_id)` | idem |
 | Historique du centre d'état (100 dernières opérations terminées : titre, issue, heure, durée) | SQLite `folder.db`, table `op_history`, écrite à chaque fin d'opération ; partagée par toutes les fenêtres, relue au lancement et à l'ouverture du centre | idem |
 | Historique de navigation (500 derniers dossiers, un par dossier, date de la dernière visite) | SQLite `folder.db`, table `visits(path COLLATE NOCASE, at)`, écrite à chaque arrivée dans un dossier ; partagée par toutes les fenêtres, relue à l'ouverture de l'onglet Historique | idem |
+| Onglets récemment fermés (20 derniers ; emplacements sauvegardables, pas les recherches, étiquettes ni analyses) | SQLite `folder.db`, table `closed_tabs(id, path)`, écrite à chaque fermeture, sa ligne la plus récente retirée à la réouverture ; commune à toutes les fenêtres, relue au lancement | idem |
+
+Base endommagée (`PRAGMA quick_check` au lancement, ~1 ms) : chaque table lisible est
+recopiée dans une base neuve qui la remplace, l'ancienne gardée en `folder.db.corrupt` ; une
+table illisible repart vide. Impossible tant qu'une autre fenêtre tient la base ouverte
+(Windows refuse le renommage) : retenté au lancement suivant.
 
 Clé d'étiquette : `(numéro de série du volume, FileId NTFS)` + chemin de secours, pour
 survivre aux renommages/déplacements sur le même volume (Files stocke `FileFRN`, observé).
@@ -734,7 +740,12 @@ Seule requête réseau que folder fait sans qu'on ouvre un emplacement réseau ;
   64 Mo, longueur vérifiée), contrôle de l'installeur (`MZ`, et signature Authenticode du
   même éditeur que le `folder.exe` en cours s'il est signé, `fx_win::trust`, sans
   vérification de révocation en ligne), résultat dans `update.toml` et une ligne sur
-  stdout. winhttp.dll et ses threads ne sont ainsi jamais chargés dans une fenêtre : mémoire
+  stdout. L'éditeur comparé est le sujet du certificat : « SignPath Foundation » avec
+  SignPath (commun à tous les projets qu'elle signe ; l'URL HTTPS de la release fait le
+  reste). Conséquences : un folder signé refuse toute mise à jour non signée (le workflow
+  Installeur refuse donc de publier sans signature après une release signée), et changer de
+  fournisseur de signature (autre sujet) bloque les mises à jour des versions déjà
+  installées tant que `verify` n'accepte pas aussi le nouveau sujet. winhttp.dll et ses threads ne sont ainsi jamais chargés dans une fenêtre : mémoire
   et threads au repos inchangés.
 - **Fréquence** : réglage `auto_update` (actif par défaut, Paramètres › Mises à jour). Au
   démarrage, un thread temporaire (`fx-update`) lit `update.toml`, partagé par toutes les
@@ -851,7 +862,11 @@ suggestions de nettoyage dès la première version.
   lecteur ; les suggestions et les volets suivent. Les changements faits hors de folder
   attendent « Relancer ». La place libre des lecteurs (barre latérale, accueil, barre du
   volume) est relue à la fin de chaque opération, au plus une fois par seconde pendant une
-  longue opération, et quand la corbeille est vidée ; une mise à la corbeille ne libère
+  longue opération, quand la corbeille est vidée et quand un volume est monté ou retiré
+  (`WM_DEVICECHANGE` diffusé à la fenêtre principale, un message par partition :
+  `fx_win::device`, `Msg::VolumesChanged`, seconde relecture 2 s plus tard pour le nom et la
+  capacité d'un volume tout juste monté ; les relectures sont numérotées et une plus
+  ancienne ne remplace jamais une plus récente) ; une mise à la corbeille ne libère
   rien tant qu'elle n'est pas vidée, ce que rappelle la confirmation dans l'analyse.
 - **Sélection** : « Tout sélectionner » et « Inverser la sélection » dépendent de la
   présence d'une liste (`CommandContext::has_listing`), plus d'un dossier où créer : ils
@@ -974,10 +989,20 @@ télémétrie distante.
   avec le dossier affiché comme dossier de travail ; un script `.cmd`/`.bat` trouvé dans le
   `PATH` — lanceur comme `code.cmd` — passe par `cmd /c` sans console (`CREATE_NO_WINDOW`) ;
   un chemin absolu sans espace reste
-  ouvert directement par `update`), page d'accueil (accès rapide,
-  lecteurs avec jauge, étiquettes, fichiers récents), barre latérale (accueil, accès rapide
-  avec la corbeille, lecteurs, réseau, distributions WSL lues dans le registre, étiquettes ;
-  icônes de Windows ; sections repliables, état gardé dans `sidebar_collapsed` ; épingles,
+  ouvert directement par `update`), page d'accueil (bandeau de salutation et résumé,
+  cartes de l'accès rapide, lecteurs avec jauge, étiquettes, fichiers récents ; lien « Tout
+  afficher » vers la page de la catégorie), barre latérale (accueil, accès rapide
+  avec la corbeille, Ce PC (lecteurs), réseau, distributions WSL lues dans le registre,
+  étiquettes ; icônes de Windows ; sections repliables par la flèche à gauche de leur
+  en-tête, état gardé dans `sidebar_collapsed` ; un clic sur l'en-tête affiche le contenu de
+  la catégorie, `Location::Collection` — page de cartes dessinée comme l'accueil, sans
+  liste ni surveillance, sauvegardée en session sous `folder:this-pc`… ; jauge d'espace
+  `widgets::space_bar` : angles presque droits, couleur d'accent exacte (rouge au-delà
+  de 90 % comme l'Explorateur), reflet léger sur la moitié haute et ombre discrète en bas ;
+  flèches des catégories et des lignes à droite de la pastille de sélection, lignes d'une
+  catégorie en retrait (leur flèche sous le titre de la catégorie) ; sous Réseau,
+  les ordinateurs trouvés par la dernière découverte (`network_hosts`, aucune découverte
+  implicite : vide tant que la page Réseau n'a pas été ouverte) ; épingles,
   lecteurs et distributions WSL déroulables en arborescence de dossiers par une flèche :
   `fx_app::tree`, sous-dossiers lus sur un thread d'I/O (`Effect::ListSubdirs`, annulés à la
   fermeture), une `NameArena` par dossier ouvert, au plus 256 dossiers ouverts et 20 000
@@ -1037,8 +1062,13 @@ télémétrie distante.
   d'aperçu
   (texte et code colorés, markdown, grande miniature, infos).
 - **Opérations** : `IFileOperation` avec progression (centre d'état : bouton de la barre de
-  navigation à côté de Rechercher et de la palette, menu déroulant avec les opérations en
-  cours — progression, annulation — puis l'historique des opérations terminées, borné à
+  navigation à côté de Rechercher et de la palette, panneau déroulant — en-tête avec résumé,
+  cartes des opérations en cours (nature, pourcentage, barre, élément courant, temps
+  restant, annulation), puis les opérations terminées en lignes à pastille d'état ; il
+  s'ouvre seul au début d'une copie, d'un déplacement ou d'une suppression
+  (`Job::shows_progress`, réglage `status_center_on_ops`, jamais par-dessus la palette ou la
+  recherche) et se referme alors 4 s après la fin des opérations s'il n'a pas été survolé
+  (`AppState::status_center_auto`, `Msg::KeepStatusCenter`) — l'historique est borné à
   100 entrées sans liste de chemins, enregistré dans `folder.db` (conservé entre les
   lancements, commun à toutes les fenêtres), effaçable ; anneau de progression sur le bouton et
   pastille rouge pour un échec pas encore vu), copier / couper / coller interopérables avec l'Explorateur (`CF_HDROP`),
@@ -1049,7 +1079,9 @@ télémétrie distante.
 - **Corbeille** dans folder : lecture directe de `X:\$Recycle.Bin\<SID>\` (`$I…` : chemin
   d'origine, taille, date ; `$R…` : l'élément), colonnes « Supprimé le » et « Emplacement
   d'origine », restaurer (sélection ou tout, `IFileOperation::MoveItem` vers le dossier et le
-  nom d'origine), supprimer définitivement, vider ; rechargée après chaque opération.
+  nom d'origine), supprimer définitivement, vider ; rechargée après chaque opération. Une
+  seule énumération par dossier de compte : les `$I…` orphelins (souvent des milliers) ne
+  sont ni lus ni interrogés.
 - **Réseau** : énumération du dossier shell Réseau sur un thread STA temporaire, affichée au
   fil de la découverte (les appareils arrivent en ~2 s, la découverte dure ~30 s) ;
   ordinateurs → leurs partages → dossiers ; autres appareils ouverts par le shell
@@ -1090,7 +1122,13 @@ télémétrie distante.
   correspondants du dossier) ; barre de commandes où chaque outil a icône et libellé
   (presse-papiers, Trier, Afficher, Étiquette, annuler, sélection, chemin, zip, terminal…),
   affichés tant que la largeur le permet, « … » seulement pour ceux qui débordent ;
-  Paramètres en bas à gauche, dans la barre d'état.
+  Paramètres en bas à gauche, dans la barre d'état. La taille de la sélection y compte
+  aussi les dossiers sélectionnés, sous-dossiers compris (`AppState::dirs_size`) : après
+  chaque message, `update` compare la révision de la sélection du volet actif
+  (`Selection::revision`, compteur global, sans reparcourir le bitset) et, si ses dossiers
+  ont changé, annule la mesure précédente et en lance une sur un thread temporaire
+  `fx-size` (`Effect::MeasureDirs`, `fx_fs::measure`, totaux partiels toutes les 150 ms,
+  affichés suivis de « … »). Pas sur Ce PC (lecteurs entiers), la corbeille ni le réseau.
 - **Images et vidéos** : ouvertes comme depuis l'Explorateur, pour que Photos passe d'un
   fichier à l'autre avec les flèches **dans l'ordre de tri de folder**. Photos lit cet ordre
   dans la vue de dossier qui l'a lancé (service `SID_SFolderView`) et y accède pendant toute
@@ -1231,7 +1269,13 @@ télémétrie distante.
   Étapes actives dès que la variable de dépôt `SIGNPATH_ORGANIZATION_ID` existe (secret
   `SIGNPATH_API_TOKEN`), et seulement si SignPath Foundation accepte le projet (dépôt
   public) ; sans elles, installeur non signé (avertissement SmartScreen, et blocage par
-  Smart App Control).
+  Smart App Control). Le workflow exige un horodatage sur chaque signature (validité au-delà
+  de l'expiration du certificat) et, sans SignPath configuré, refuse de publier si la
+  dernière release est signée (cf. §7.12). 2026-12-06 : SignPath Foundation retenue face à
+  Azure Artifact Signing (9,99 $/mois, particuliers seulement aux États-Unis et au Canada) et
+  aux certificats OV (≈ 70–130 €/an, clé sur HSM, 460 jours au plus) : gratuite, et depuis
+  mars 2024 un certificat EV n'efface plus l'avertissement SmartScreen d'emblée, la
+  réputation s'acquiert dans tous les cas au fil des téléchargements.
 
 - **Commandes** (§7.6) : `fx-commands` ne contient que les métadonnées (macro `commands!`
   dans `lib.rs` : identifiant, catégorie, libellé, glyphe, raccourcis) ; l'exécution vit
@@ -1255,7 +1299,8 @@ télémétrie distante.
 - **Historique de navigation** (`Location::History`, `folder:history`) : même règle
   d'onglet unique que les Paramètres (commande `History`, Ctrl+Maj+H, et chevron à droite du
   « + » de la barre d'onglets, qui propose aussi les onglets récemment fermés, chacun
-  rouvrable ; l'onglet Historique fermé n'y figure pas, il a déjà son entrée). Une visite = un volet qui arrive dans un `Location::Dir` (navigation,
+  rouvrable, gardés d'une utilisation à l'autre (`folder.db`, cf. §7.8) ; l'onglet
+  Historique fermé n'y figure pas, il a déjà son entrée). Une visite = un volet qui arrive dans un `Location::Dir` (navigation,
   Précédent/Suivant, nouvel onglet ; pas une actualisation ni un onglet restauré).
   `AppState::visits` (`fx-app::history::Visits`, vide tant que l'onglet n'a pas été ouvert)
   est mis à jour sans attendre la base ; seule la lecture répond (`Msg::VisitsLoaded`), et

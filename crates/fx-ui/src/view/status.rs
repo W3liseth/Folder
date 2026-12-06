@@ -46,16 +46,26 @@ pub fn draw_bar(ui: &mut Ui, f: &mut Fx<'_>) {
                     )));
                     let sel = pane.selected_paths();
                     if !sel.is_empty() {
-                        let bytes: u64 = l
-                            .visible_ids()
-                            .iter()
-                            .filter(|&&id| pane.selection.contains(id))
-                            .map(|&id| l.view(id).meta)
-                            .filter(|m| !m.is_dir())
-                            .map(|m| m.size)
-                            .sum();
-                        let size = if bytes > 0 {
-                            format!("  ({})", super::sidebar::human(bytes))
+                        // Même liste que `sel` (la colonne active en vue Colonnes).
+                        let bytes: u64 = pane.active_listing().map_or(0, |(l, s)| {
+                            l.visible_ids()
+                                .iter()
+                                .filter(|&&id| s.contains(id))
+                                .map(|&id| l.view(id).meta)
+                                .filter(|m| !m.is_dir())
+                                .map(|m| m.size)
+                                .sum()
+                        });
+                        // Dossiers sélectionnés : taille mesurée en arrière-plan (partielle,
+                        // suivie de « … », tant que la mesure n'est pas finie).
+                        let d = &f.state.dirs_size;
+                        let dirs = d.pane == Some(pane.id) && !d.dirs.is_empty();
+                        let bytes = bytes + if dirs { d.bytes } else { 0 };
+                        let more = if dirs && !d.done { "…" } else { "" };
+                        let size = if bytes > 0 || dirs && d.done {
+                            format!("  ({}{more})", super::sidebar::human(bytes))
+                        } else if dirs {
+                            "  (calcul de la taille…)".to_owned()
                         } else {
                             String::new()
                         };

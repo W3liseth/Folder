@@ -246,8 +246,13 @@ fn drive_row(ui: &mut Ui, f: &mut Fx<'_>, d: &fx_win::sys::Drive) {
         pos2(x, rect.top() + 26.0),
         vec2((right - x - 150.0).max(40.0), 5.0),
     );
-    let color = if used > 0.9 { pal.danger } else { pal.accent };
-    widgets::gradient_bar(ui, bar, used, color, pal.stroke_strong);
+    widgets::space_bar(
+        ui,
+        egui::Id::unique(("pick-space", d.letter)),
+        bar,
+        used,
+        &pal,
+    );
     ui.painter().text(
         pos2(right, bar.center().y),
         Align2::RIGHT_CENTER,

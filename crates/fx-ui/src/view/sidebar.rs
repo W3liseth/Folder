@@ -8,7 +8,7 @@ use eframe::egui::{
     self, Align2, Color32, Frame, Id, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2,
 };
 use fx_app::tree::{TreeNode, TreeSection};
-use fx_app::{Location, Msg};
+use fx_app::{Collection, Location, Msg};
 use fx_commands::CommandId;
 use fx_core::entry::attrs;
 use fx_store::SidebarSection;
@@ -24,10 +24,14 @@ const ROW: f32 = 32.0;
 const SUB_ROW: f32 = 28.0;
 /// Décalage par niveau de l'arborescence.
 const INDENT: f32 = 14.0;
-/// Positions dans une ligne de premier niveau : flèche, centre de l'icône, début du texte.
-const CHEVRON_X: f32 = 9.0;
-const ICON_X: f32 = 27.0;
-const TEXT_X: f32 = 45.0;
+/// Positions dans une ligne de premier niveau : flèche (à droite de la pastille de
+/// sélection, qui occupe les 4 premiers points), centre de l'icône, début du texte.
+const CHEVRON_X: f32 = 12.0;
+const ICON_X: f32 = 29.0;
+const TEXT_X: f32 = 47.0;
+/// Retrait des lignes sous l'en-tête d'une catégorie : leur flèche s'aligne sur le titre
+/// de la catégorie.
+const NEST: f32 = 12.0;
 
 /// Icône d'une entrée : image shell (si chargée) sinon glyphe.
 enum Icon<'a> {
@@ -49,6 +53,8 @@ struct Row<'a> {
     /// Épaisseur de la jauge d'espace (lecteurs), 0 sans jauge.
     gauge: f32,
     depth: usize,
+    /// Ligne d'une catégorie (retrait [`NEST`]) ; faux pour l'accueil, au premier niveau.
+    nested: bool,
     /// Flèche pour dérouler : `Some(ouvert)`.
     expander: Option<bool>,
 }
@@ -63,6 +69,7 @@ impl<'a> Row<'a> {
             drop: None,
             gauge: 0.0,
             depth: 0,
+            nested: true,
             expander: None,
         }
     }
@@ -110,27 +117,36 @@ fn content(ui: &mut Ui, f: &mut Fx<'_>) {
     f.vs.sidebar_active = None;
     let current = f.state.pane().location().clone();
 
-    let home = Row::new(
+    let mut home = Row::new(
         Id::unique("side-home"),
         Icon::Glyph(glyph::HOME, pal.text2),
         "Accueil",
         current == Location::Home,
     );
+    home.nested = false;
     if draw_row(ui, f, home).r.clicked() {
         f.send(Msg::Navigate(Location::Home));
     }
 
-    if section(ui, f, SidebarSection::QuickAccess, "Accès rapide") {
+    let qa = Location::Collection(Collection::QuickAccess);
+    if section(ui, f, SidebarSection::QuickAccess, qa, &current) {
         quick_access(ui, f, &current);
     }
-    if section(ui, f, SidebarSection::Drives, "Lecteurs") {
+    let pc = Location::Collection(Collection::ThisPc);
+    if section(ui, f, SidebarSection::Drives, pc, &current) {
         drives(ui, f, &current);
     }
     network_and_wsl(ui, f, &current);
 
     if f.state.settings.show_tags
         && !f.state.tags.list.is_empty()
-        && section(ui, f, SidebarSection::Tags, "Étiquettes")
+        && section(
+            ui,
+            f,
+            SidebarSection::Tags,
+            Location::Collection(Collection::Tags),
+            &current,
+        )
     {
         for t in &f.state.tags.list.clone() {
             let active = current == Location::Tag(t.id);
@@ -143,7 +159,7 @@ fn content(ui: &mut Ui, f: &mut Fx<'_>) {
             let r = draw_row(ui, f, row).r;
             widgets::tag_icon(
                 ui,
-                pos2(r.rect.left() + ICON_X, r.rect.center().y),
+                pos2(r.rect.left() + NEST + ICON_X, r.rect.center().y),
                 15.0,
                 t.color,
             );
@@ -165,35 +181,65 @@ fn content(ui: &mut Ui, f: &mut Fx<'_>) {
     paint_highlight(ui, f, highlight, origin);
 }
 
-/// En-tête de section, cliquable pour replier ou déplier la section (flèche à droite) ;
-/// renvoie `true` si la section est dépliée.
-fn section(ui: &mut Ui, f: &mut Fx<'_>, s: SidebarSection, text: &str) -> bool {
+/// En-tête de section : sa flèche (à gauche) replie ou déplie la section, un clic ailleurs
+/// affiche son contenu (`target`) ; renvoie `true` si la section est dépliée.
+fn section(
+    ui: &mut Ui,
+    f: &mut Fx<'_>,
+    s: SidebarSection,
+    target: Location,
+    current: &Location,
+) -> bool {
     let pal = f.pal;
     let open = !f.state.settings.sidebar_collapsed.contains(&s);
+    let active = *current == target;
     ui.add_space(8.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
     let r = ui.interact(rect, Id::unique(("side-section", s)), Sense::click());
+    // Zone de la flèche : un peu plus large qu'elle, pour viser sans peine.
+    let hit = Rect::from_min_max(rect.min, pos2(rect.left() + CHEVRON_X + 9.0, rect.bottom()));
+    let on_chevron = r
+        .interact_pointer_pos()
+        .or_else(|| r.hover_pos())
+        .is_some_and(|p| hit.contains(p));
+    if active {
+        f.vs.sidebar_active = Some(rect);
+    }
     if ui.is_rect_visible(rect) {
-        widgets::hover_fill(ui, &r, rect, &pal, 4.0);
-        ui.painter().text(
-            pos2(rect.left() + 8.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            text,
-            semibold(12.5),
-            pal.text2,
-        );
+        if !active {
+            widgets::hover_fill(ui, &r, rect, &pal, 4.0);
+        }
+        if on_chevron && r.hovered() {
+            ui.painter().circle_filled(
+                pos2(rect.left() + CHEVRON_X, rect.center().y),
+                8.0,
+                pal.hover,
+            );
+        }
         let t = ui
             .ctx()
             .animate_bool_with_time(r.id.with("chevron"), open, 0.12);
-        let color = if r.hovered() { pal.text2 } else { pal.text3 };
-        chevron(ui, pos2(rect.right() - 12.0, rect.center().y), t, color);
+        let color = if on_chevron { pal.text } else { pal.text3 };
+        chevron(ui, pos2(rect.left() + CHEVRON_X, rect.center().y), t, color);
+        ui.painter().text(
+            pos2(rect.left() + CHEVRON_X + 12.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            target.title(),
+            semibold(12.5),
+            if active || r.hovered() {
+                pal.text
+            } else {
+                pal.text2
+            },
+        );
     }
-    let r = r.on_hover_text(if open {
-        "Replier la section"
-    } else {
-        "Déplier la section"
+    let toggled = on_chevron && r.clicked();
+    let r = r.on_hover_text(match (on_chevron, open) {
+        (true, true) => "Replier la section".to_owned(),
+        (true, false) => "Déplier la section".to_owned(),
+        (false, _) => format!("Afficher « {} »", target.title()),
     });
-    if r.clicked() {
+    if toggled {
         f.send(super::settings_with(f.state, |st| {
             if open {
                 st.sidebar_collapsed.push(s);
@@ -201,6 +247,11 @@ fn section(ui: &mut Ui, f: &mut Fx<'_>, s: SidebarSection, text: &str) -> bool {
                 st.sidebar_collapsed.retain(|x| *x != s);
             }
         }));
+    } else if r.clicked() {
+        f.send(Msg::Navigate(target.clone()));
+    }
+    if r.middle_clicked() {
+        f.send(Msg::OpenInNewTab(target));
     }
     ui.add_space(2.0);
     open
@@ -337,11 +388,10 @@ fn drives(ui: &mut Ui, f: &mut Fx<'_>, current: &Location) {
         if d.total > 0 && ui.is_rect_visible(r.rect) {
             let used = 1.0 - d.free as f32 / d.total as f32;
             let bar = Rect::from_min_size(
-                pos2(r.rect.left() + TEXT_X, r.rect.top() + GAUGE_TOP),
-                vec2(r.rect.width() - TEXT_X - 12.0, thick),
+                pos2(r.rect.left() + NEST + TEXT_X, r.rect.top() + GAUGE_TOP),
+                vec2(r.rect.width() - NEST - TEXT_X - 12.0, thick),
             );
-            let color = if used > 0.9 { pal.danger } else { pal.accent };
-            widgets::gradient_bar(ui, bar, used, color, pal.stroke_strong);
+            widgets::space_bar(ui, r.id.with("space"), bar, used, &pal);
         }
         if out.toggled {
             f.send(Msg::ToggleTree {
@@ -567,7 +617,7 @@ fn child_row(
 fn info_row(ui: &mut Ui, f: &Fx<'_>, depth: usize, text: &str) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), SUB_ROW), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let x = rect.left() + TEXT_X + depth as f32 * INDENT;
+        let x = rect.left() + NEST + TEXT_X + depth as f32 * INDENT;
         ui.painter().with_clip_rect(rect).text(
             pos2(x, rect.center().y),
             Align2::LEFT_CENTER,
@@ -698,21 +748,42 @@ fn recycle_bin(ui: &mut Ui, f: &mut Fx<'_>, current: &Location) {
 
 /// Réseau et distributions WSL.
 fn network_and_wsl(ui: &mut Ui, f: &mut Fx<'_>, current: &Location) {
-    if section(ui, f, SidebarSection::Network, "Réseau") {
-        let icon = Icon::Shell(PathBuf::from(fx_app::history::NETWORK_ID), glyph::NETWORK);
-        let active = matches!(current, Location::Network(_));
-        let row = Row::new(Id::unique("side-network"), icon, "Réseau", active);
-        let r = draw_row(ui, f, row).r;
-        if r.clicked() {
-            f.send(Msg::Navigate(Location::Network(None)));
-        }
-        if r.middle_clicked() {
-            f.send(Msg::OpenInNewTab(Location::Network(None)));
+    if section(
+        ui,
+        f,
+        SidebarSection::Network,
+        Location::Network(None),
+        current,
+    ) {
+        // Ordinateurs trouvés par la dernière découverte (la catégorie elle-même ouvre la
+        // page Réseau, qui la relance).
+        for host in &f.state.network_hosts {
+            let name = host.trim_start_matches('\\');
+            let active =
+                matches!(current, Location::Network(Some(s)) if s.eq_ignore_ascii_case(host));
+            let icon = Icon::Shell(PathBuf::from(host), glyph::PC);
+            let row = Row::new(Id::unique(("side-host", host)), icon, name, active);
+            let r = draw_row(ui, f, row).r;
+            let loc = Location::Network(Some(host.clone()));
+            if r.clicked() {
+                f.send(Msg::Navigate(loc.clone()));
+            }
+            if r.middle_clicked() {
+                f.send(Msg::OpenInNewTab(loc));
+            }
         }
     }
 
     let state = f.state;
-    if state.wsl.is_empty() || !section(ui, f, SidebarSection::Wsl, "WSL") {
+    if state.wsl.is_empty()
+        || !section(
+            ui,
+            f,
+            SidebarSection::Wsl,
+            Location::Collection(Collection::Wsl),
+            current,
+        )
+    {
         return;
     }
     for name in &state.wsl {
@@ -749,7 +820,7 @@ fn network_and_wsl(ui: &mut Ui, f: &mut Fx<'_>, current: &Location) {
 }
 
 /// Dossier shell « Linux » (racine des distributions WSL dans l'Explorateur).
-const LINUX_ID: &str = "::{B2B4A4D1-2754-4140-A2EB-9A76D9D7CDC6}";
+pub(crate) const LINUX_ID: &str = "::{B2B4A4D1-2754-4140-A2EB-9A76D9D7CDC6}";
 
 /// Haut de la jauge d'un lecteur dans sa ligne (cf. [`draw_row`]).
 const GAUGE_TOP: f32 = 24.0;
@@ -771,10 +842,10 @@ fn draw_row(ui: &mut Ui, f: &mut Fx<'_>, row: Row<'_>) -> RowResponse {
     // la vue ne sont pas construites, une ligne garde ainsi survol et menu en défilant.
     let r = ui.interact(rect, row.id, Sense::click());
     let content_y = rect.top() + content_y;
-    let indent = row.depth as f32 * INDENT;
+    let indent = row.depth as f32 * INDENT + if row.nested { NEST } else { 0.0 };
     let hit = Rect::from_min_max(
         pos2(rect.left() + indent, rect.top()),
-        pos2(rect.left() + indent + CHEVRON_X * 2.0, rect.bottom()),
+        pos2(rect.left() + indent + CHEVRON_X + 8.0, rect.bottom()),
     );
     let on_chevron = row.expander.is_some()
         && r.interact_pointer_pos()

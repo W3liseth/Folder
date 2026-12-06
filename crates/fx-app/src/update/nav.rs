@@ -12,7 +12,7 @@ use crate::history::{History, Location};
 use crate::state::{AppState, Column, ListingStatus, Pane, PaneId, PreviewState, path_of};
 
 /// Nombre maximal d'onglets fermés mémorisés.
-const MAX_CLOSED_TABS: usize = 20;
+const MAX_CLOSED_TABS: usize = fx_store::MAX_CLOSED_TABS;
 
 pub fn startup(
     state: &mut AppState,
@@ -27,6 +27,7 @@ pub fn startup(
         Effect::LoadWsl,
         Effect::CheckClipboard,
         Effect::Persist(Persist::LoadOps),
+        Effect::Persist(Persist::LoadClosedTabs),
     ];
     if state.settings.win_e_opens_folder {
         fx.push(Effect::EnsureWinE);
@@ -160,6 +161,9 @@ fn load_with(
     if state.renaming.is_some_and(|r| r.pane == pane_id) {
         state.renaming = None;
     }
+    if loc == Location::Network(None) {
+        state.network_found.clear();
+    }
     let Some(pane) = state.find_pane_mut(pane_id) else {
         return vec![];
     };
@@ -241,6 +245,16 @@ fn load_with(
             fx.push(Effect::Unwatch { key });
             fx.push(Effect::LoadDrives);
             fx.push(Effect::LoadRecent);
+        }
+        Location::Collection(c) => {
+            pane.listing = None;
+            pane.incoming = None;
+            pane.selection.clear();
+            pane.status = ListingStatus::Idle;
+            fx.push(Effect::Unwatch { key });
+            if *c == crate::history::Collection::ThisPc {
+                fx.push(Effect::LoadDrives);
+            }
         }
         Location::Settings | Location::History => {
             pane.listing = None;
@@ -382,10 +396,26 @@ pub fn reopen_closed_tab(state: &mut AppState, i: usize) -> Vec<Effect> {
         return vec![];
     }
     let loc = state.closed_tabs.remove(i);
-    match loc {
+    let saved = loc.history_path();
+    let mut fx = match loc {
         Location::Settings => open_settings(state, false),
         loc => open_tab(state, loc),
+    };
+    if let Some(p) = saved {
+        fx.push(Effect::Persist(Persist::ReopenedTab(p)));
     }
+    fx
+}
+
+/// Onglets fermés lors des utilisations précédentes (et dans les autres fenêtres), lus au
+/// démarrage. Ceux fermés depuis (déjà enregistrés aussi) ne sont pas doublés.
+pub fn closed_tabs_loaded(state: &mut AppState, paths: Vec<PathBuf>) -> Vec<Effect> {
+    if state.closed_tabs.is_empty() {
+        state.closed_tabs = paths.into_iter().map(Location::from_path).collect();
+        let excess = state.closed_tabs.len().saturating_sub(MAX_CLOSED_TABS);
+        state.closed_tabs.drain(..excess);
+    }
+    vec![]
 }
 
 /// Retire des dossiers de l'historique de navigation.
@@ -424,6 +454,12 @@ pub fn close_tab(state: &mut AppState, i: usize) -> Vec<Effect> {
     state.closed_tabs.push(loc.clone());
     if state.closed_tabs.len() > MAX_CLOSED_TABS {
         state.closed_tabs.remove(0);
+    }
+    // Gardé d'une utilisation à l'autre (sauf recherches, étiquettes et analyses, qui
+    // n'ont pas d'emplacement sauvegardable).
+    let mut fx = fx;
+    if let Some(p) = loc.history_path() {
+        fx.push(Effect::Persist(Persist::ClosedTab(p)));
     }
     fx
 }

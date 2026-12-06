@@ -13,8 +13,48 @@ pub const HOME_ID: &str = "folder:home";
 pub const SETTINGS_ID: &str = "folder:settings";
 /// Historique de navigation dans un onglet (session, historique ; pas un chemin réel).
 pub const HISTORY_ID: &str = "folder:history";
+/// Nom d'analyse shell de « Ce PC » (icône ; relu comme la page Ce PC).
+pub const THIS_PC_ID: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+/// Nom d'analyse shell de l'accès rapide de l'Explorateur (icône seulement).
+pub const QUICK_ACCESS_SHELL_ID: &str = "::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
 /// Entrées d'historique sauvegardées par sens et par volet.
 const SAVED_DEPTH: usize = 30;
+
+/// Catégorie de la barre latérale affichée en page (clic sur son en-tête).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Collection {
+    /// Dossiers épinglés et Corbeille.
+    QuickAccess,
+    /// Lecteurs.
+    ThisPc,
+    /// Distributions WSL.
+    Wsl,
+    /// Étiquettes.
+    Tags,
+}
+
+impl Collection {
+    pub const ALL: [Self; 4] = [Self::QuickAccess, Self::ThisPc, Self::Wsl, Self::Tags];
+
+    /// Chemin sauvegardé (session, historique ; pas un chemin réel).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::QuickAccess => "folder:quick-access",
+            Self::ThisPc => "folder:this-pc",
+            Self::Wsl => "folder:wsl",
+            Self::Tags => "folder:tags",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::QuickAccess => "Accès rapide",
+            Self::ThisPc => "Ce PC",
+            Self::Wsl => "WSL",
+            Self::Tags => "Étiquettes",
+        }
+    }
+}
 
 /// Ce qu'affiche un volet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +82,8 @@ pub enum Location {
     Settings,
     /// Historique de navigation (dossiers visités, toutes fenêtres confondues).
     History,
+    /// Contenu d'une catégorie de la barre latérale (Accès rapide, Ce PC…).
+    Collection(Collection),
 }
 
 impl Location {
@@ -56,7 +98,8 @@ impl Location {
             | Self::RecycleBin
             | Self::Network(_)
             | Self::Settings
-            | Self::History => None,
+            | Self::History
+            | Self::Collection(_) => None,
         }
     }
 
@@ -72,6 +115,12 @@ impl Location {
         }
         if s == HISTORY_ID {
             return Self::History;
+        }
+        if let Some(c) = Collection::ALL.into_iter().find(|c| s == c.id()) {
+            return Self::Collection(c);
+        }
+        if s.eq_ignore_ascii_case(THIS_PC_ID) || s.eq_ignore_ascii_case("shell:MyComputerFolder") {
+            return Self::Collection(Collection::ThisPc);
         }
         if s.eq_ignore_ascii_case(RECYCLE_BIN_ID)
             || s.eq_ignore_ascii_case("shell:RecycleBinFolder")
@@ -100,6 +149,7 @@ impl Location {
             Self::Network(Some(s)) => Some(PathBuf::from(s)),
             Self::Settings => Some(PathBuf::from(SETTINGS_ID)),
             Self::History => Some(PathBuf::from(HISTORY_ID)),
+            Self::Collection(c) => Some(PathBuf::from(c.id())),
             Self::Home | Self::Search { .. } | Self::Tag(_) | Self::DiskUsage { .. } => None,
         }
     }
@@ -117,7 +167,7 @@ impl Location {
     }
 
     /// Entrée d'historique sauvegardée : comme [`Location::session_path`], accueil compris.
-    fn history_path(&self) -> Option<PathBuf> {
+    pub fn history_path(&self) -> Option<PathBuf> {
         match self {
             Self::Home => Some(PathBuf::from(HOME_ID)),
             _ => self.session_path(),
@@ -128,6 +178,8 @@ impl Location {
     pub fn icon_source(&self) -> Option<PathBuf> {
         match self {
             Self::Dir(_) | Self::RecycleBin | Self::Network(_) => self.session_path(),
+            Self::Collection(Collection::ThisPc) => Some(PathBuf::from(THIS_PC_ID)),
+            Self::Collection(Collection::QuickAccess) => Some(PathBuf::from(QUICK_ACCESS_SHELL_ID)),
             _ => None,
         }
     }
@@ -138,6 +190,7 @@ impl Location {
             Self::Home => "Accueil".into(),
             Self::Settings => "Paramètres".into(),
             Self::History => "Historique".into(),
+            Self::Collection(c) => c.title().into(),
             Self::Dir(p) => p
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())

@@ -170,6 +170,12 @@ fn omnibar(ui: &mut Ui, f: &mut Fx<'_>, width: f32) {
         Location::Home => crumb_label(&mut ui, f, glyph::HOME, "Accueil"),
         Location::Settings => crumb_label(&mut ui, f, glyph::SETTINGS, "Paramètres"),
         Location::History => crumb_label(&mut ui, f, glyph::HISTORY, "Historique"),
+        loc @ Location::Collection(c) => match c {
+            fx_app::Collection::QuickAccess | fx_app::Collection::ThisPc => {
+                crumb_shell(&mut ui, f, &loc, super::titlebar::location_glyph(&loc));
+            }
+            _ => crumb_label(&mut ui, f, super::titlebar::location_glyph(&loc), c.title()),
+        },
         Location::Tag(t) => {
             let name = f
                 .state

@@ -1087,6 +1087,8 @@ fn finished_copy_can_be_undone_and_redone() {
 fn finished_ops_go_to_status_center_history_until_cleared() {
     let mut s = state();
     open(&mut s, r"C:\a", &[]);
+    // Centre d'état fermé pendant les opérations : l'échec reste « non vu » (pastille).
+    s.settings.status_center_on_ops = false;
     let start = |s: &mut AppState, name: &str| {
         op_id(&update(
             s,
@@ -2600,4 +2602,246 @@ fn sidebar_tree_follows_folder_changes() {
     // Refermer la racine libère tout.
     update(&mut s, toggle(r"C:\", r"C:\"));
     assert!(s.tree.is_empty());
+}
+
+#[test]
+fn sidebar_category_opens_its_page() {
+    use crate::history::Collection;
+    let mut s = state();
+    let fx = update(
+        &mut s,
+        Msg::Navigate(Location::Collection(Collection::ThisPc)),
+    );
+    assert_eq!(
+        s.pane().location(),
+        &Location::Collection(Collection::ThisPc)
+    );
+    assert!(s.pane().listing.is_none());
+    // Ce PC montre les lecteurs : ils sont relus.
+    assert!(fx.iter().any(|e| matches!(e, Effect::LoadDrives)));
+    let fx = update(
+        &mut s,
+        Msg::Navigate(Location::Collection(Collection::QuickAccess)),
+    );
+    assert!(!fx.iter().any(|e| matches!(e, Effect::LoadDrives)));
+    // Précédent revient sur la page Ce PC.
+    update(&mut s, Msg::Command(CommandId::Back));
+    assert_eq!(
+        s.pane().location(),
+        &Location::Collection(Collection::ThisPc)
+    );
+}
+
+#[test]
+fn collection_pages_survive_session_and_shell_names() {
+    use crate::history::Collection;
+    for c in Collection::ALL {
+        let loc = Location::Collection(c);
+        let saved = loc.session_path().expect("page sauvegardée");
+        assert_eq!(Location::from_path(saved), loc);
+    }
+    assert_eq!(
+        Location::from_path(PathBuf::from("shell:MyComputerFolder")),
+        Location::Collection(Collection::ThisPc)
+    );
+    assert_eq!(Location::Collection(Collection::ThisPc).title(), "Ce PC");
+}
+
+#[test]
+fn volume_change_reloads_drives_and_keeps_newest_list() {
+    let mut s = state();
+    let fx = update(&mut s, Msg::VolumesChanged);
+    assert!(matches!(fx.as_slice(), [Effect::LoadDrives]));
+    let drive = |letter: char| fx_win::sys::Drive {
+        root: PathBuf::from(format!("{letter}:\\")),
+        letter,
+        label: String::new(),
+        kind: fx_win::sys::DriveKind::Removable,
+        total: 1,
+        free: 1,
+    };
+    // Deux relectures en parallèle (une par partition montée) : la plus récente gagne,
+    // même si elle arrive avant l'autre.
+    update(
+        &mut s,
+        Msg::DrivesLoaded {
+            seq: 2,
+            drives: vec![drive('E'), drive('F')],
+        },
+    );
+    update(
+        &mut s,
+        Msg::DrivesLoaded {
+            seq: 1,
+            drives: vec![drive('E')],
+        },
+    );
+    assert_eq!(s.drives.len(), 2);
+}
+
+#[test]
+fn closed_tabs_are_saved_and_come_back_next_time() {
+    let mut s = state();
+    open(&mut s, r"C:\a", &[]);
+    update(&mut s, Msg::OpenInNewTab(Location::Dir(r"C:\b".into())));
+    let fx = update(&mut s, Msg::CloseTab(0));
+    assert!(fx.iter().any(|e| matches!(
+        e,
+        Effect::Persist(Persist::ClosedTab(p)) if p == Path::new(r"C:\a")
+    )));
+    let fx = update(&mut s, Msg::ReopenClosedTab(0));
+    assert!(fx.iter().any(|e| matches!(
+        e,
+        Effect::Persist(Persist::ReopenedTab(p)) if p == Path::new(r"C:\a")
+    )));
+
+    // Utilisation suivante : la liste est relue au démarrage.
+    let mut s = state();
+    let fx = update(
+        &mut s,
+        Msg::Startup {
+            start: None,
+            session: None,
+            start_in_new_tab: false,
+        },
+    );
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Persist(Persist::LoadClosedTabs)))
+    );
+    update(
+        &mut s,
+        Msg::ClosedTabsLoaded(vec![r"C:\x".into(), crate::history::SETTINGS_ID.into()]),
+    );
+    assert_eq!(
+        s.closed_tabs,
+        [Location::Dir(r"C:\x".into()), Location::Settings]
+    );
+    update(&mut s, Msg::ReopenClosedTab(0));
+    assert_eq!(s.pane().location(), &Location::Dir(r"C:\x".into()));
+}
+
+#[test]
+fn copy_opens_the_status_center_unless_disabled() {
+    let mut s = state();
+    open(&mut s, r"C:\a", &[]);
+    let drop = |s: &mut AppState| {
+        update(
+            s,
+            Msg::DropPaths {
+                dest: r"C:\a".into(),
+                paths: vec![r"D:\x.txt".into()],
+                copy: None,
+            },
+        )
+    };
+    drop(&mut s);
+    assert!(s.show_status_center && s.status_center_auto);
+    // Survolé : il reste ouvert.
+    update(&mut s, Msg::KeepStatusCenter);
+    assert!(s.show_status_center && !s.status_center_auto);
+    update(&mut s, Msg::CloseOverlays);
+
+    s.settings.status_center_on_ops = false;
+    drop(&mut s);
+    assert!(!s.show_status_center);
+}
+
+#[test]
+fn network_computers_appear_in_the_sidebar_as_they_are_found() {
+    let mut s = state();
+    assert!(s.network_hosts.is_empty());
+    let discover = |s: &mut AppState| {
+        update(s, Msg::Navigate(Location::Network(None)))
+            .iter()
+            .find_map(|e| match e {
+                Effect::LoadNetwork { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("découverte")
+    };
+    let child = |parsing: &str| fx_win::shellfolder::ShellChild {
+        name: parsing.trim_start_matches('\\').to_owned(),
+        parsing: parsing.to_owned(),
+        folder: true,
+        filesystem: false,
+    };
+    let p = pane(&s);
+    let generation = discover(&mut s);
+    let found = |s: &mut AppState, generation, c: Vec<_>, done| {
+        update(
+            s,
+            Msg::NetworkLoaded {
+                pane: p,
+                generation,
+                result: Ok(c),
+                done,
+            },
+        );
+    };
+    found(&mut s, generation, vec![child(r"\\NAS")], false);
+    // Une imprimante n'est pas un ordinateur : pas dans la barre latérale.
+    found(&mut s, generation, vec![child("::{PRINTER}")], false);
+    assert_eq!(s.network_hosts, [r"\\NAS"]);
+    found(&mut s, generation, vec![], true);
+    assert_eq!(s.network_hosts, [r"\\NAS"]);
+
+    // Nouvelle découverte : gardé jusqu'à la fin, puis remplacé par ce qui a répondu.
+    let generation = discover(&mut s);
+    found(&mut s, generation, vec![child(r"\\PC")], false);
+    assert_eq!(s.network_hosts, [r"\\NAS", r"\\PC"]);
+    found(&mut s, generation, vec![], true);
+    assert_eq!(s.network_hosts, [r"\\PC"]);
+}
+
+#[test]
+fn selected_folders_are_measured_in_the_background() {
+    let mut s = state();
+    open(&mut s, r"C:\a", &[("d1", true), ("d2", true), ("f", false)]);
+    let fx = update(&mut s, Msg::Command(CommandId::SelectAll));
+    let (serial, cancel) = fx
+        .iter()
+        .find_map(|e| match e {
+            Effect::MeasureDirs {
+                serial,
+                dirs,
+                cancel,
+            } => {
+                let mut d = dirs.clone();
+                d.sort();
+                assert_eq!(d, [PathBuf::from(r"C:\a\d1"), PathBuf::from(r"C:\a\d2")]);
+                Some((*serial, cancel.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("pas de mesure dans {fx:?}"));
+    assert!(!s.dirs_size.done);
+
+    update(
+        &mut s,
+        Msg::DirsMeasured {
+            serial,
+            bytes: 100,
+            done: false,
+        },
+    );
+    assert_eq!((s.dirs_size.bytes, s.dirs_size.done), (100, false));
+    // Message sans effet sur la sélection : pas de nouvelle mesure.
+    let fx = update(&mut s, Msg::Command(CommandId::SelectAll));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::MeasureDirs { .. })));
+
+    // Plus de dossier sélectionné : mesure annulée, ses résultats tardifs ignorés.
+    let fx = update(&mut s, Msg::Command(CommandId::InvertSelection));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::MeasureDirs { .. })));
+    assert!(cancel.is_cancelled());
+    assert!(s.dirs_size.dirs.is_empty());
+    update(
+        &mut s,
+        Msg::DirsMeasured {
+            serial,
+            bytes: 500,
+            done: true,
+        },
+    );
+    assert_eq!(s.dirs_size.bytes, 0);
 }

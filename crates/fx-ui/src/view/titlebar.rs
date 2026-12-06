@@ -576,6 +576,12 @@ pub(crate) fn location_glyph(loc: &Location) -> &'static str {
         Location::DiskUsage { .. } => glyph::PIE,
         Location::Settings => glyph::SETTINGS,
         Location::History => glyph::HISTORY,
+        Location::Collection(c) => match c {
+            fx_app::Collection::QuickAccess => glyph::STAR,
+            fx_app::Collection::ThisPc => glyph::PC,
+            fx_app::Collection::Wsl => glyph::LINUX,
+            fx_app::Collection::Tags => glyph::TAG,
+        },
     }
 }
 

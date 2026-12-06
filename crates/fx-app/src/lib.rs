@@ -20,7 +20,7 @@ pub mod update;
 pub mod upgrade;
 
 pub use effect::Effect;
-pub use history::Location;
+pub use history::{Collection, Location};
 pub use msg::Msg;
 pub use scheduler::{Scheduler, Waker};
 pub use state::{AppState, ListingStatus, Pane, PaneId, Tab, Tags};

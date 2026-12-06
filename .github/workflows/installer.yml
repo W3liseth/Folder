@@ -69,6 +69,29 @@ jobs:
       SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - uses: actions/checkout@v4
+
+      # Une fois une release signée publiée, plus de release sans signature : un folder signé
+      # n'installe que les mises à jour signées par le même éditeur (fx-app::upgrade::verify),
+      # ses utilisateurs resteraient bloqués sur cette version (variable SignPath supprimée
+      # par erreur, par exemple).
+      - name: Signature exigée après une release signée
+        if: env.SIGN != 'true' && needs.version.outputs.release == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release list --repo $env:GITHUB_REPOSITORY --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName'
+          if ($LASTEXITCODE -ne 0) { throw "liste des releases illisible" }
+          if (-not $tag) { exit 0 }
+          $dir = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/previous"
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'folder-setup-*-x64.exe' --dir $dir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "installeur de $tag introuvable" }
+          $prev = Get-ChildItem $dir -Filter 'folder-setup-*-x64.exe' | Select-Object -First 1
+          $sig = Get-AuthenticodeSignature $prev.FullName
+          if ($sig.Status -eq 'Valid') {
+            throw "$tag est signée ($($sig.SignerCertificate.Subject)) : configurer SignPath (SIGNPATH_ORGANIZATION_ID, SIGNPATH_API_TOKEN) avant de publier v$env:VERSION"
+          }
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -127,9 +150,12 @@ jobs:
         if: env.SIGN == 'true'
         shell: pwsh
         run: |
+          # Horodatage exigé : sans lui, la signature cesse d'être valide à l'expiration du
+          # certificat (460 jours au plus).
           foreach ($f in 'folder.exe', 'uninstaller.exe') {
             $sig = Get-AuthenticodeSignature "target/signed-binaries/$f"
             if ($sig.Status -ne 'Valid') { throw "$f : signature $($sig.Status)" }
+            if (-not $sig.TimeStamperCertificate) { throw "$f : signature sans horodatage" }
           }
           Copy-Item target/signed-binaries/folder.exe target/release/folder.exe -Force
           Copy-Item target/signed-binaries/uninstaller.exe "target/uninstaller/$env:UNINSTALLER" -Force
@@ -175,6 +201,7 @@ jobs:
           $setup = "folder-setup-$env:VERSION-x64.exe"
           $sig = Get-AuthenticodeSignature "target/signed-setup/$setup"
           if ($sig.Status -ne 'Valid') { throw "$setup : signature $($sig.Status)" }
+          if (-not $sig.TimeStamperCertificate) { throw "$setup : signature sans horodatage" }
           Copy-Item "target/signed-setup/$setup" "target/installer/$setup" -Force
 
       - uses: actions/upload-artifact@v4

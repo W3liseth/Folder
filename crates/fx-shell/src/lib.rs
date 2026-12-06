@@ -157,6 +157,21 @@ fn run(shared: &Shared, sink: &ImageSink) {
                     ImageKey::Overlay { index, .. } => {
                         fx_win::overlay::overlay_image(index, req.size).ok()
                     }
+                    // Icône commune à tous les dossiers ordinaires, demandée par le premier
+                    // affiché : s'il n'existe plus (élément de la corbeille, résultat périmé),
+                    // un dossier toujours présent la fournit, sinon tous les dossiers
+                    // garderaient le glyphe de repli jusqu'au redémarrage.
+                    ImageKey::Folder { .. } => {
+                        fx_win::image::shell_image(&req.path, req.size, req.kind)
+                            .or_else(|_| {
+                                fx_win::image::shell_image(
+                                    &std::env::temp_dir(),
+                                    req.size,
+                                    req.kind,
+                                )
+                            })
+                            .ok()
+                    }
                     _ => fx_win::image::shell_image(&req.path, req.size, req.kind).ok(),
                 };
                 sink(req.key, img);

@@ -28,7 +28,39 @@ pub enum Job {
     PurgeRecycled(Vec<fx_fs::recycle::Recycled>),
 }
 
+/// Nature d'une opération (pictogramme du centre d'état).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpKind {
+    Copy,
+    Move,
+    Delete,
+    Rename,
+    Create,
+    Compress,
+    Extract,
+    Restore,
+}
+
 impl Job {
+    pub fn kind(&self) -> OpKind {
+        match self {
+            Job::File(FileOp::Copy { .. }) => OpKind::Copy,
+            Job::File(FileOp::Move { .. } | FileOp::MoveRenamed { .. }) => OpKind::Move,
+            Job::File(FileOp::Delete { .. }) | Job::PurgeRecycled(_) => OpKind::Delete,
+            Job::File(FileOp::Rename { .. } | FileOp::RenameMany { .. }) => OpKind::Rename,
+            Job::File(FileOp::NewFolder { .. } | FileOp::NewFile { .. }) => OpKind::Create,
+            Job::Compress { .. } => OpKind::Compress,
+            Job::Extract { .. } => OpKind::Extract,
+            Job::RestoreRecycled(_) => OpKind::Restore,
+        }
+    }
+
+    /// Copie, déplacement ou suppression : l'utilisateur en suit la progression (le centre
+    /// d'état s'ouvre, cf. `Settings::status_center_on_ops`).
+    pub fn shows_progress(&self) -> bool {
+        matches!(self.kind(), OpKind::Copy | OpKind::Move | OpKind::Delete)
+    }
+
     /// Titre affiché dans le centre d'opérations.
     pub fn title(&self) -> String {
         let n = |v: &[PathBuf]| match v {
@@ -134,6 +166,10 @@ pub struct Operation {
 }
 
 impl Operation {
+    pub fn kind(&self) -> OpKind {
+        self.job.kind()
+    }
+
     pub(crate) fn new(id: u64, job: Job, record_undo: bool) -> Self {
         Self {
             id,

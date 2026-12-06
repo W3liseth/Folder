@@ -140,6 +140,9 @@ pub struct ViewState {
     pub(crate) fallbacks: theme::Fallbacks,
     /// Bouton du centre d'état à l'image courante (ancre de son menu).
     pub(crate) status_anchor: Option<egui::Rect>,
+    /// Fin des opérations alors que le centre d'état s'était ouvert seul (fermeture
+    /// automatique quelques secondes plus tard).
+    pub(crate) status_done_at: Option<std::time::Instant>,
     /// Bouton de la branche Git à l'image courante (ancre de son menu) et filtre du menu.
     pub(crate) git_anchor: Option<egui::Rect>,
     pub(crate) git_filter: String,
@@ -222,6 +225,7 @@ impl ViewState {
             transparency_read: Instant::now(),
             fallbacks: theme::Fallbacks::default(),
             status_anchor: None,
+            status_done_at: None,
             git_anchor: None,
             git_filter: String::new(),
             git_menu_h: 0.0,

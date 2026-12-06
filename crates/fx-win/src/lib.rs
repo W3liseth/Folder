@@ -8,6 +8,7 @@ pub mod com;
 pub mod ctxmenu;
 pub mod default_fm;
 pub mod details;
+pub mod device;
 pub mod dir;
 pub mod error;
 pub mod fileop;

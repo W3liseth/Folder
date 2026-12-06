@@ -59,6 +59,27 @@ pub struct NavMark {
     pub kind: NavKind,
 }
 
+/// Taille totale des dossiers sélectionnés dans le volet actif, sous-dossiers compris
+/// (barre d'état), mesurée hors du thread UI (`Effect::MeasureDirs`) à chaque changement de
+/// sélection ; les fichiers sélectionnés, dont la taille est déjà connue, n'y sont pas.
+#[derive(Debug, Default)]
+pub struct DirsSize {
+    /// Volet mesuré.
+    pub pane: Option<PaneId>,
+    /// Dossiers mesurés (vide : aucun dossier sélectionné).
+    pub dirs: Vec<PathBuf>,
+    /// Octets comptés jusqu'ici.
+    pub bytes: u64,
+    /// Mesure terminée (sinon `bytes` est partiel).
+    pub done: bool,
+    /// Numéro de la mesure en cours (les résultats d'une mesure remplacée sont ignorés).
+    pub(crate) serial: u64,
+    /// Volet, colonne, révision de la sélection et navigation lors du dernier examen :
+    /// tant qu'ils ne changent pas, la sélection n'est pas reparcourue.
+    pub(crate) seen: (u64, usize, u64, u64),
+    pub(crate) cancel: Option<CancelToken>,
+}
+
 /// Un volet de navigation.
 #[derive(Debug)]
 pub struct Pane {
@@ -460,12 +481,23 @@ pub struct AppState {
     pub recent: Vec<RecentItem>,
     /// Distributions WSL installées.
     pub wsl: Vec<String>,
+    /// Ordinateurs du réseau (`\\NOM`) trouvés par la dernière découverte (page Réseau),
+    /// montrés sous la catégorie Réseau de la barre latérale. Pas de découverte implicite :
+    /// vide tant que la page n'a pas été ouverte.
+    pub network_hosts: Vec<String>,
+    /// Ordinateurs trouvés par la découverte en cours ; remplace `network_hosts` à la fin.
+    pub(crate) network_found: Vec<String>,
+    /// Taille des dossiers sélectionnés dans le volet actif (barre d'état).
+    pub dirs_size: DirsSize,
     /// Dossiers déroulés de la barre latérale.
     pub tree: crate::tree::FolderTree,
     /// Analyses de l'espace (en cours ou terminées), bornées (cf. `disk::MAX_SCANS`).
     pub disk_scans: Vec<crate::disk::DiskScan>,
     /// Dernière relecture de l'espace des lecteurs demandée pendant une opération.
     pub(crate) drives_requested: Option<Instant>,
+    /// Numéro de la liste des lecteurs affichée : les relectures tournent en parallèle et
+    /// une plus ancienne (un volume pas encore monté) ne remplace pas une plus récente.
+    pub(crate) drives_seq: u64,
     pub tags: Tags,
     pub folder_prefs: HashMap<String, FolderPrefs>,
     /// Opérations en cours (centre d'état).
@@ -483,6 +515,9 @@ pub struct AppState {
     pub show_search: bool,
     /// Centre d'état (bouton à côté de Rechercher et de la palette).
     pub show_status_center: bool,
+    /// Centre d'état ouvert par une opération (et non par l'utilisateur) : la vue le
+    /// referme quelques secondes après la fin des opérations s'il n'a pas servi.
+    pub status_center_auto: bool,
     /// Choix des lecteurs à analyser (bouton à côté de la palette).
     pub show_disk_picker: bool,
     pub show_diagnostics: bool,
@@ -512,9 +547,13 @@ impl AppState {
             known: Vec::new(),
             recent: Vec::new(),
             wsl: Vec::new(),
+            network_hosts: Vec::new(),
+            network_found: Vec::new(),
+            dirs_size: DirsSize::default(),
             tree: crate::tree::FolderTree::default(),
             disk_scans: Vec::new(),
             drives_requested: None,
+            drives_seq: 0,
             tags,
             folder_prefs: folder_prefs
                 .into_iter()
@@ -531,6 +570,7 @@ impl AppState {
             show_palette: false,
             show_search: false,
             show_status_center: false,
+            status_center_auto: false,
             show_disk_picker: false,
             show_diagnostics: false,
             git_menu: None,

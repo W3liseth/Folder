@@ -244,6 +244,11 @@ struct Core {
         crossbeam_channel::Receiver<Vec<u8>>,
     ),
     listening: bool,
+    /// Volume monté ou retiré (`WM_DEVICECHANGE`, levé sur le thread UI).
+    volumes: Arc<std::sync::atomic::AtomicBool>,
+    /// Seconde relecture des lecteurs après un changement de volume : juste après son
+    /// arrivée, un volume peut encore n'avoir ni nom ni capacité lisibles.
+    drives_recheck: Option<Instant>,
     /// Placement de la fenêtre à la dernière fermeture (repli si la fenêtre a disparu).
     placement: Option<fx_store::WindowPlacement>,
     /// La fenêtre, créée cachée, a été placée et affichée.
@@ -329,6 +334,8 @@ impl Core {
             shown: false,
             remote: crossbeam_channel::unbounded(),
             listening: false,
+            volumes: Arc::default(),
+            drives_recheck: None,
             last_update_check: (opts.bench == BenchMode::Off).then(Instant::now),
         };
         // En mode mesure, pas de restauration de session : on ouvre le dossier demandé.
@@ -394,6 +401,7 @@ impl Core {
         }
         self.show_window(ui.ctx());
         self.listen(ui.ctx());
+        self.watch_volumes(ui.ctx());
         if !self.owner_set
             && let Some(h) = self.view.hwnd()
         {
@@ -498,11 +506,34 @@ impl Core {
         let Some(hwnd) = self.view.hwnd() else { return };
         self.listening = true;
         let tx = self.remote.0.clone();
-        let ctx = ctx.clone();
+        let ipc_ctx = ctx.clone();
         fx_win::ipc::listen(hwnd, move |bytes| {
             let _ = tx.send(bytes);
+            ipc_ctx.request_repaint();
+        });
+        let flag = self.volumes.clone();
+        let ctx = ctx.clone();
+        fx_win::device::on_volume_change(hwnd, move || {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
             ctx.request_repaint();
         });
+    }
+
+    /// Relit les lecteurs quand un volume apparaît ou disparaît, puis une seconde fois un
+    /// peu plus tard (nom et capacité d'un volume tout juste monté).
+    fn watch_volumes(&mut self, ctx: &egui::Context) {
+        const RECHECK: Duration = Duration::from_secs(2);
+        if self
+            .volumes
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.apply(Msg::VolumesChanged);
+            self.drives_recheck = Some(Instant::now() + RECHECK);
+            ctx.request_repaint_after(RECHECK);
+        } else if self.drives_recheck.is_some_and(|t| Instant::now() >= t) {
+            self.drives_recheck = None;
+            self.apply(Msg::VolumesChanged);
+        }
     }
 
     fn on_exit(&mut self) {

@@ -5,6 +5,30 @@ est affiché dans Paramètres › Mises à jour › Notes de version et sert de 
 release GitHub : chaque changement de version dans Cargo.toml commence par une nouvelle
 section `## <version> — <date>` en tête (vérifié par `cargo test`).
 
+## 0.15.0 — 2026-12-06
+
+- **Accueil** redessiné, plus moderne. Les jauges d'espace des lecteurs sont rectangulaires
+  et légèrement brillantes, dans la couleur choisie dans les Paramètres. Elles passent au
+  rouge au-delà de 90 % d'occupation.
+- **Barre latérale** :
+  - « Lecteurs » devient **« Ce PC »**.
+  - Un clic sur une catégorie (Accès rapide, Ce PC, Réseau, WSL) affiche son contenu ; la
+    flèche, désormais à gauche, la déroule ou la replie.
+  - Les dossiers et lecteurs sont en retrait sous leur catégorie.
+  - Réseau liste les ordinateurs trouvés par la dernière visite de la page Réseau.
+- **Toutes les partitions** d'une clé USB ou d'un disque sont détectées.
+- Le **centre d'état** s'ouvre de lui-même au début d'une copie, d'un déplacement ou d'une
+  suppression. On le désactive dans Paramètres › « Afficher la progression des
+  opérations ».
+- Les **onglets récemment fermés** sont conservés d'une utilisation de folder à l'autre.
+- La **barre d'état** compte la taille des dossiers sélectionnés, sous-dossiers compris. Le
+  calcul se fait en arrière-plan, avec « … » tant qu'il n'est pas terminé.
+- Corrections :
+  - La Corbeille affiche bien son contenu, plus vite.
+  - Les icônes de dossier sont toutes identiques.
+  - Une base de données endommagée (étiquettes, historique) est réparée au démarrage, en
+    gardant ce qui est encore lisible.
+
 ## 0.14.1 — 2026-11-11
 
 - Correction : un fichier enregistré ou créé dans le dossier affiché n'apparaissait plus

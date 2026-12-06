@@ -2,6 +2,7 @@
 //! Tout travail coûteux est renvoyé sous forme d'[`Effect`].
 
 mod commands;
+mod dirsize;
 pub mod disk;
 mod edit;
 mod nav;
@@ -20,6 +21,12 @@ pub use edit::drop_copies;
 pub use nav::sort_indicator;
 
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
+    let mut fx = dispatch(state, msg);
+    dirsize::sync(state, &mut fx);
+    fx
+}
+
+fn dispatch(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Command(id) => commands::run(state, id),
         Msg::Startup {
@@ -48,6 +55,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.visits.replace(visits);
             vec![]
         }
+        Msg::ClosedTabsLoaded(paths) => nav::closed_tabs_loaded(state, paths),
         Msg::DetachTab { index, rect } => nav::detach_tab(state, index, rect),
         Msg::RemoveTab(i) => nav::remove_moved_tab(state, i),
         Msg::AdoptTab {
@@ -255,10 +263,15 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.requests = crate::state::UiRequests::default();
             vec![]
         }
+        Msg::KeepStatusCenter => {
+            state.status_center_auto = false;
+            vec![]
+        }
         Msg::CloseOverlays => {
             state.show_palette = false;
             state.show_search = false;
             state.show_status_center = false;
+            state.status_center_auto = false;
             state.show_disk_picker = false;
             state.git_menu = None;
             vec![]
@@ -296,10 +309,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             vec![]
         }
         Msg::ClipboardFiles { dest, files, cut } => edit::paste(state, dest, files, cut),
-        Msg::DrivesLoaded(d) => {
-            state.drives = d;
+        Msg::DrivesLoaded { seq, drives } => {
+            if seq >= state.drives_seq {
+                state.drives_seq = seq;
+                state.drives = drives;
+            }
             vec![]
         }
+        Msg::VolumesChanged => vec![Effect::LoadDrives],
         Msg::KnownLoaded(k) => results::known_loaded(state, k),
         Msg::RecentLoaded(r) => {
             state.recent = r;
@@ -413,6 +430,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::DiskCancel(root) => disk::cancel(state, &root),
         Msg::CloseDiskUsage(pane) => disk::close(state, pane),
         Msg::DiskClean { root, index } => disk::clean(state, &root, index),
+        Msg::DirsMeasured {
+            serial,
+            bytes,
+            done,
+        } => dirsize::measured(state, serial, bytes, done),
         Msg::DiskProgress { scan, progress } => disk::progress(state, scan, progress),
         Msg::DiskScanned { scan, result } => disk::scanned(state, scan, result),
         Msg::DiskRefreshed { scan, dir, result } => disk::refreshed(state, scan, &dir, result),

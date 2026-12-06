@@ -86,6 +86,8 @@ pub mod glyph {
     /// Distribution Linux (WSL), en attendant l'icône de Windows.
     pub const LINUX: &str = "\u{E756}";
     pub const DOCUMENTS: &str = "\u{E8A5}";
+    /// Ce PC (ordinateur portable), en attendant l'icône de Windows.
+    pub const PC: &str = "\u{E7F8}";
     pub const PICTURES: &str = "\u{EB9F}";
     pub const MUSIC: &str = "\u{EC4F}";
     pub const VIDEOS: &str = "\u{E714}";

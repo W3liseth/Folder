@@ -86,7 +86,13 @@ fn load(root: &Path, tab: DiskTab, menu: bool) -> Result<AppState> {
         fx_app::Tags::default(),
         Vec::new(),
     );
-    state.drives = fx_win::sys::drives();
+    update(
+        &mut state,
+        Msg::DrivesLoaded {
+            seq: 1,
+            drives: fx_win::sys::drives(),
+        },
+    );
     let mut queue: VecDeque<Effect> =
         update(&mut state, Msg::AnalyzeSpace(root.to_path_buf())).into();
     while let Some(effect) = queue.pop_front() {
@@ -163,7 +169,7 @@ fn load(root: &Path, tab: DiskTab, menu: bool) -> Result<AppState> {
     Ok(state)
 }
 
-fn run(
+pub(crate) fn run(
     state: AppState,
     w: usize,
     h: usize,
@@ -208,7 +214,15 @@ fn run(
         }
         let t3 = Instant::now();
         out.textures_delta.clear();
-        if i == WARMUP
+        // `RENDERBENCH_SNAPSHOT_FRAME` : capture plus tardive (animations d'ouverture
+        // terminées), après autant d'images mesurées.
+        let shot_at = WARMUP
+            + std::env::var("RENDERBENCH_SNAPSHOT_FRAME")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(frames.saturating_sub(1));
+        if i == shot_at
             && let Some(p) = snapshot
         {
             write_png(p, w, h, &buffer)?;

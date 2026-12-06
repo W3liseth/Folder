@@ -65,6 +65,8 @@ pub struct Visit {
 
 /// Dossiers gardés dans l'historique de navigation (les plus récents).
 pub const MAX_VISITS: usize = 500;
+/// Onglets récemment fermés gardés (les plus récents).
+pub const MAX_CLOSED_TABS: usize = 20;
 
 pub struct Db {
     conn: Connection,
@@ -78,9 +80,97 @@ CREATE TABLE IF NOT EXISTS op_history (id INTEGER PRIMARY KEY, ended INTEGER NOT
 CREATE INDEX IF NOT EXISTS op_history_ended ON op_history (ended);
 CREATE TABLE IF NOT EXISTS visits (path TEXT PRIMARY KEY COLLATE NOCASE, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS visits_at ON visits (at);
+CREATE TABLE IF NOT EXISTS closed_tabs (id INTEGER PRIMARY KEY, path TEXT NOT NULL);
 ";
 
 /// Étiquettes proposées au premier lancement (comme Files).
+/// Tables de [`SCHEMA`], dans l'ordre des clés étrangères (copie de récupération).
+const TABLES: [&str; 6] = [
+    "tags",
+    "tagged",
+    "folder_prefs",
+    "op_history",
+    "visits",
+    "closed_tabs",
+];
+
+/// Vrai si la base existe et que SQLite la déclare endommagée. Une base absente, verrouillée
+/// ou illisible pour une autre raison ne compte pas : rien à récupérer.
+fn is_corrupt(path: &Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let Ok(conn) = Connection::open(path) else {
+        return false;
+    };
+    match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
+        Ok(s) => s != "ok",
+        Err(e) => is_malformed(&e),
+    }
+}
+
+fn is_malformed(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+/// Remplace une base endommagée par une base neuve où chaque table lisible est recopiée
+/// (une table illisible repart vide). L'ancienne est gardée à côté (`folder.db.corrupt`).
+///
+/// Échoue sans rien changer si une autre fenêtre de folder tient encore la base ouverte :
+/// Windows refuse alors de la renommer ; la réparation sera retentée au prochain démarrage.
+fn salvage(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let side = |p: &Path, suffix: &str| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(suffix);
+        PathBuf::from(s)
+    };
+    let fresh = side(path, ".recovered");
+    let corrupt = side(path, ".corrupt");
+    for p in [&fresh, &corrupt] {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(side(p, suffix));
+        }
+    }
+    // Mise de côté d'abord : échoue aussitôt, sans rien recopier, tant qu'une autre fenêtre
+    // tient la base ouverte (sinon chaque lancement paierait la copie au démarrage).
+    std::fs::rename(path, &corrupt)?;
+    let journals = |from: &Path, to: &Path| {
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::rename(side(from, suffix), side(to, suffix));
+        }
+    };
+    journals(path, &corrupt);
+    let copy = || -> rusqlite::Result<()> {
+        let conn = Connection::open(&fresh)?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute(
+            "ATTACH DATABASE ?1 AS old",
+            params![corrupt.to_string_lossy()],
+        )?;
+        for t in TABLES {
+            let copied = conn.execute_batch(&format!(
+                "INSERT OR IGNORE INTO main.{t} SELECT * FROM old.{t};"
+            ));
+            if let Err(e) = copied {
+                tracing::warn!(table = t, error = %e, "table illisible, non récupérée");
+            }
+        }
+        conn.execute_batch("DETACH DATABASE old;")
+    };
+    if let Err(e) = copy() {
+        // Base neuve impossible : l'ancienne reprend sa place, telle quelle.
+        let _ = std::fs::remove_file(&fresh);
+        std::fs::rename(&corrupt, path)?;
+        journals(&corrupt, path);
+        return Err(e.into());
+    }
+    std::fs::rename(&fresh, path)?;
+    Ok(())
+}
+
 const DEFAULT_TAGS: [(&str, [u8; 3]); 4] = [
     ("Important", [232, 17, 35]),
     ("Travail", [0, 120, 212]),
@@ -117,7 +207,14 @@ fn layout_parse(s: &str) -> Layout {
 impl Db {
     pub fn open(paths: &Paths) -> rusqlite::Result<Self> {
         let _ = std::fs::create_dir_all(&paths.local);
-        Self::init(Connection::open(paths.db())?)
+        let path = paths.db();
+        if is_corrupt(&path) {
+            match salvage(&path) {
+                Ok(()) => tracing::warn!("folder.db endommagée : contenu lisible récupéré"),
+                Err(e) => tracing::warn!(error = %e, "folder.db endommagée, non réparée"),
+            }
+        }
+        Self::init(Connection::open(&path)?)
     }
 
     pub fn in_memory() -> rusqlite::Result<Self> {
@@ -289,6 +386,45 @@ impl Db {
         self.conn.execute("DELETE FROM visits", []).map(drop)
     }
 
+    /// Onglets récemment fermés (emplacements sauvegardés), du plus ancien au plus récent.
+    pub fn closed_tabs(&self) -> rusqlite::Result<Vec<PathBuf>> {
+        let mut st = self.conn.prepare(
+            "SELECT path FROM (SELECT id, path FROM closed_tabs ORDER BY id DESC LIMIT ?1)
+             ORDER BY id",
+        )?;
+        st.query_map(params![MAX_CLOSED_TABS as i64], |r| {
+            Ok(PathBuf::from(r.get::<_, String>(0)?))
+        })?
+        .collect()
+    }
+
+    /// Onglet fermé, le plus récent ; au-delà de [`MAX_CLOSED_TABS`], les plus anciens sont
+    /// retirés.
+    pub fn push_closed_tab(&self, path: &Path) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO closed_tabs (path) VALUES (?1)",
+            params![path.to_string_lossy()],
+        )?;
+        self.conn
+            .execute(
+                "DELETE FROM closed_tabs WHERE id NOT IN
+                 (SELECT id FROM closed_tabs ORDER BY id DESC LIMIT ?1)",
+                params![MAX_CLOSED_TABS as i64],
+            )
+            .map(drop)
+    }
+
+    /// Onglet rouvert : retire sa fermeture la plus récente.
+    pub fn remove_closed_tab(&self, path: &Path) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM closed_tabs WHERE id =
+                 (SELECT MAX(id) FROM closed_tabs WHERE path = ?1)",
+                params![path.to_string_lossy()],
+            )
+            .map(drop)
+    }
+
     /// Toutes les associations chemin → étiquette (chargées en mémoire au démarrage).
     pub fn tagged(&self) -> rusqlite::Result<Vec<(PathBuf, TagId)>> {
         let mut st = self.conn.prepare("SELECT path, tag FROM tagged")?;
@@ -451,6 +587,34 @@ mod tests {
     }
 
     #[test]
+    fn closed_tabs_survive_bounded_and_reopen_the_latest() {
+        let db = Db::in_memory().expect("db");
+        let p = |s: &str| PathBuf::from(s);
+        db.push_closed_tab(&p(r"C:\A")).expect("push");
+        db.push_closed_tab(&p(r"C:\B")).expect("push");
+        db.push_closed_tab(&p(r"C:\A")).expect("push");
+        assert_eq!(
+            db.closed_tabs().expect("tabs"),
+            vec![p(r"C:\A"), p(r"C:\B"), p(r"C:\A")]
+        );
+        // Rouvrir « A » retire sa fermeture la plus récente, pas la plus ancienne.
+        db.remove_closed_tab(&p(r"C:\A")).expect("remove");
+        assert_eq!(
+            db.closed_tabs().expect("tabs"),
+            vec![p(r"C:\A"), p(r"C:\B")]
+        );
+        for i in 0..MAX_CLOSED_TABS + 5 {
+            db.push_closed_tab(&p(&format!(r"C:\d{i}"))).expect("push");
+        }
+        let all = db.closed_tabs().expect("tabs");
+        assert_eq!(all.len(), MAX_CLOSED_TABS);
+        assert_eq!(
+            all.last(),
+            Some(&p(&format!(r"C:\d{}", MAX_CLOSED_TABS + 4)))
+        );
+    }
+
+    #[test]
     fn default_tags_and_crud() {
         let db = Db::in_memory().expect("db");
         let tags = db.tags().expect("tags");
@@ -513,5 +677,64 @@ mod tests {
             Some(p)
         );
         assert_eq!(db.all_folder_prefs().expect("all").len(), 1);
+    }
+
+    #[test]
+    fn damaged_database_is_rebuilt_from_readable_tables() {
+        let dir = std::env::temp_dir().join(format!("fx-db-salvage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths {
+            config: dir.clone(),
+            local: dir.clone(),
+        };
+        {
+            let db = Db::open(&paths).expect("db");
+            db.save_tag(&Tag {
+                id: 0,
+                name: "Garder".into(),
+                color: [1, 2, 3],
+            })
+            .expect("tag");
+            db.conn.execute_batch("BEGIN").expect("begin");
+            for i in 0..3000 {
+                db.conn
+                    .execute(
+                        "INSERT INTO visits (path, at) VALUES (?1, ?2)",
+                        params![format!(r"C:\dossier\numero {i:05} avec un nom long"), i],
+                    )
+                    .expect("visit");
+            }
+            db.conn.execute_batch("COMMIT").expect("commit");
+            db.conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .expect("checkpoint");
+        }
+        // Pages des visites écrasées (au-delà des premières : schéma et étiquettes intacts).
+        let file = paths.db();
+        let mut bytes = std::fs::read(&file).expect("read");
+        let page = 4096;
+        assert!(bytes.len() > 20 * page, "{}", bytes.len());
+        for b in &mut bytes[10 * page..14 * page] {
+            *b = 0xA5;
+        }
+        std::fs::write(&file, &bytes).expect("write");
+        assert!(is_corrupt(&file));
+
+        // Base tenue ouverte par une autre fenêtre : laissée telle quelle, rien recopié.
+        {
+            let _other = Connection::open(&file).expect("autre fenêtre");
+            let _ = Db::open(&paths);
+            assert!(!dir.join("folder.db.recovered").exists());
+            assert!(!dir.join("folder.db.corrupt").exists());
+            assert!(is_corrupt(&file));
+        }
+
+        let db = Db::open(&paths).expect("réouverture");
+        assert!(!is_corrupt(&file));
+        assert!(db.tags().expect("tags").iter().any(|t| t.name == "Garder"));
+        db.push_closed_tab(Path::new(r"C:\x")).expect("écriture");
+        assert!(dir.join("folder.db.corrupt").exists());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

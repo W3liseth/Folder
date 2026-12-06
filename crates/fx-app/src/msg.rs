@@ -170,6 +170,8 @@ pub enum Msg {
     },
     TogglePalette,
     CloseOverlays,
+    /// Le centre d'état ouvert par une opération a servi (survol) : il reste ouvert.
+    KeepStatusCenter,
     /// L'UI a traité les demandes ponctuelles (`AppState::requests`).
     ConsumeRequests,
 
@@ -218,13 +220,21 @@ pub enum Msg {
         files: Vec<PathBuf>,
         cut: bool,
     },
-    DrivesLoaded(Vec<Drive>),
+    /// Lecteurs relus ; `seq` : ordre de la demande (cf. `AppState::drives_seq`).
+    DrivesLoaded {
+        seq: u64,
+        drives: Vec<Drive>,
+    },
+    /// Volume monté ou retiré (clé USB, disque externe, partition) : relecture des lecteurs.
+    VolumesChanged,
     KnownLoaded(Vec<(KnownFolder, PathBuf)>),
     RecentLoaded(Vec<RecentItem>),
     /// Historique des opérations lu dans la base (du plus récent au plus ancien).
     OpHistoryLoaded(Vec<fx_store::OpEntry>),
     /// Historique de navigation lu dans la base (du plus récent au plus ancien).
     VisitsLoaded(Vec<fx_store::Visit>),
+    /// Onglets récemment fermés lus dans la base (du plus ancien au plus récent).
+    ClosedTabsLoaded(Vec<PathBuf>),
     PreviewLoaded(Option<Preview>),
     GitBranch {
         pane: PaneId,
@@ -294,6 +304,12 @@ pub enum Msg {
     DiskClean {
         root: PathBuf,
         index: usize,
+    },
+    /// Taille des dossiers sélectionnés (`Effect::MeasureDirs`) ; `done` : total final.
+    DirsMeasured {
+        serial: u64,
+        bytes: u64,
+        done: bool,
     },
     DiskProgress {
         scan: u64,

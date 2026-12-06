@@ -6,13 +6,30 @@ pub struct Selection {
     count: u32,
     /// Dernier élément cliqué : origine des sélections par plage (Maj+clic).
     pub anchor: Option<u32>,
+    /// Révision du contenu, unique parmi toutes les sélections (compteur global) : un
+    /// changement se détecte sans parcourir le bitset. 0 : jamais modifiée.
+    rev: u64,
+}
+
+static NEXT_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_rev() -> u64 {
+    NEXT_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Selection {
     pub fn clear(&mut self) {
+        if self.count > 0 {
+            self.rev = next_rev();
+        }
         self.bits.clear();
         self.count = 0;
         self.anchor = None;
+    }
+
+    /// Révision du contenu : change à chaque ajout ou retrait (cf. `rev`).
+    pub fn revision(&self) -> u64 {
+        self.rev
     }
 
     pub fn contains(&self, id: u32) -> bool {
@@ -32,6 +49,7 @@ impl Selection {
         let mask = 1u64 << (id % 64);
         let was = self.bits[word] & mask != 0;
         if was != on {
+            self.rev = next_rev();
             self.bits[word] ^= mask;
             if on {
                 self.count += 1;

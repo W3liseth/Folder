@@ -202,6 +202,13 @@ fn general(ui: &mut Ui, f: &mut Fx<'_>, s: &mut Settings) {
     setting(
         ui,
         f,
+        "Afficher la progression des opérations",
+        "Ouvre le centre d'état pendant une copie, un déplacement ou une suppression.",
+        |ui| toggle(ui, &mut s.status_center_on_ops),
+    );
+    setting(
+        ui,
+        f,
         "Ouvrir d'un simple clic",
         "Ouvre fichiers et dossiers d'un clic, comme un lien.",
         |ui| toggle(ui, &mut s.single_click),

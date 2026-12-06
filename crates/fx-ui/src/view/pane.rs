@@ -481,7 +481,9 @@ fn transition(ui: &Ui, f: &mut Fx<'_>, pane: &Pane) -> (egui::Vec2, f32) {
     use fx_app::state::NavKind;
     const DURATION: f32 = 0.18;
     let content = match pane.location() {
-        Location::Home | Location::Settings | Location::History => pane.nav.serial,
+        Location::Home | Location::Settings | Location::History | Location::Collection(_) => {
+            pane.nav.serial
+        }
         _ => pane
             .listing
             .as_ref()
@@ -538,6 +540,7 @@ fn draw_pane(ui: &mut Ui, f: &mut Fx<'_>, pane: &Pane) {
     }
     match (&pane.status, pane.location()) {
         (_, Location::Home) => home::draw(ui, f, pane.id),
+        (_, Location::Collection(c)) => home::collection(ui, f, pane.id, *c),
         (ListingStatus::Failed { message }, _) => {
             placeholder(ui, f, glyph::ERROR, "Emplacement indisponible", message)
         }

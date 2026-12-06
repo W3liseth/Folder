@@ -37,6 +37,7 @@ pub fn list() -> Vec<Recycled> {
 }
 
 fn list_bin(bin: &Path, out: &mut Vec<Recycled>) {
+    use std::os::windows::fs::MetadataExt as _;
     let Ok(accounts) = std::fs::read_dir(bin) else {
         return;
     };
@@ -45,29 +46,39 @@ fn list_bin(bin: &Path, out: &mut Vec<Recycled>) {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
+        // Une seule énumération : les `$R…` présents (attributs fournis par l'énumération
+        // elle-même) et les `$I…`. Un `$I` orphelin (élément déjà purgé, parfois des
+        // milliers) n'est alors ni lu ni interrogé : sur un disque dur occupé, une lecture
+        // par orphelin rendait la corbeille interminable.
+        let mut items = std::collections::HashMap::new();
+        let mut infos = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let Some(suffix) = name.to_str().and_then(|n| n.strip_prefix("$I")) else {
+            let Some(n) = name.to_str() else { continue };
+            if let Some(suffix) = n.strip_prefix("$R") {
+                let attributes = entry.metadata().map_or(0, |m| m.file_attributes());
+                items.insert(suffix.to_owned(), attributes);
+            } else if let Some(suffix) = n.strip_prefix("$I") {
+                infos.push((suffix.to_owned(), entry.path()));
+            }
+        }
+        for (suffix, info_path) in infos {
+            let Some(&attributes) = items.get(&suffix) else {
                 continue;
             };
-            let Ok(bytes) = std::fs::read(entry.path()) else {
+            let Ok(bytes) = std::fs::read(&info_path) else {
                 continue;
             };
             let Some(info) = parse_info(&bytes) else {
                 continue;
             };
-            let item = dir.join(format!("$R{suffix}"));
-            // `$I` orphelin (élément déjà purgé) : ignoré.
-            let Some(st) = fx_win::sys::stat(&item) else {
-                continue;
-            };
             out.push(Recycled {
-                item,
-                info: entry.path(),
+                item: dir.join(format!("$R{suffix}")),
+                info: info_path,
                 original: info.original,
                 size: info.size,
                 deleted: info.deleted,
-                attributes: st.attributes,
+                attributes,
             });
         }
     }

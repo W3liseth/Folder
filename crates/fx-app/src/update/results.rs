@@ -553,6 +553,7 @@ pub fn network_loaded(
     // ses partages (dossiers du système de fichiers). Attribut système : chacun reçoit son
     // icône propre.
     let flags = attrs::DIRECTORY | attrs::SYSTEM;
+    let mut found = Vec::new();
     match &server {
         None => {
             let mut computers = Batch {
@@ -565,6 +566,7 @@ pub fn network_loaded(
                     Some(n) if !n.is_empty() && !n.contains('\\') => {
                         let wide: Vec<u16> = n.encode_utf16().collect();
                         computers.push_utf16(&wide, flags, 0, 0, 0);
+                        found.push(c.parsing.clone());
                     }
                     _ => devices.push(c),
                 }
@@ -604,7 +606,30 @@ pub fn network_loaded(
             };
         }
     }
+    if server.is_none() {
+        hosts_found(state, found, done);
+    }
     vec![]
+}
+
+/// Ordinateurs de la barre latérale : ajoutés dès qu'ils sont trouvés, ceux qui n'ont pas
+/// répondu à la découverte retirés à sa fin.
+fn hosts_found(state: &mut AppState, found: Vec<String>, done: bool) {
+    for h in found {
+        let known = |v: &[String]| v.iter().any(|k| k.eq_ignore_ascii_case(&h));
+        if !known(&state.network_hosts) {
+            state.network_hosts.push(h.clone());
+            state.network_hosts.sort_by_key(|k| k.to_lowercase());
+        }
+        if !known(&state.network_found) {
+            state.network_found.push(h);
+        }
+    }
+    if done {
+        let mut hosts = std::mem::take(&mut state.network_found);
+        hosts.sort_by_key(|k| k.to_lowercase());
+        state.network_hosts = hosts;
+    }
 }
 
 pub fn op_finished(state: &mut AppState, op: u64, result: Result<bool, String>) -> Vec<Effect> {

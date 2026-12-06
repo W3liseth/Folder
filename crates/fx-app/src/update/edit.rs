@@ -20,6 +20,21 @@ pub(crate) fn start_job(state: &mut AppState, job: Job, record_undo: bool) -> Ef
     let op = Operation::new(id, job.clone(), record_undo);
     let cancel = op.cancel.clone();
     state.ops.push(op);
+    // Copie, déplacement, suppression : le centre d'état s'ouvre pour en montrer la
+    // progression, sauf par-dessus la palette ou la recherche ; il se refermera seul
+    // (`status_center_auto`) si l'utilisateur ne s'en sert pas.
+    if state.settings.status_center_on_ops
+        && job.shows_progress()
+        && !state.show_palette
+        && !state.show_search
+        && !state.show_status_center
+    {
+        state.show_status_center = true;
+        state.status_center_auto = true;
+        state.show_disk_picker = false;
+        state.git_menu = None;
+        state.op_history.mark_seen();
+    }
     Effect::Job {
         op: id,
         job,

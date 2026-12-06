@@ -54,6 +54,12 @@ pub enum Persist {
     ForgetVisits(Vec<PathBuf>),
     ClearVisits,
     LoadVisits,
+    /// Onglets récemment fermés, gardés d'une utilisation à l'autre : fermeture,
+    /// réouverture (sa fermeture la plus récente est retirée) et lecture au démarrage
+    /// (`Msg::ClosedTabsLoaded`).
+    ClosedTab(PathBuf),
+    ReopenedTab(PathBuf),
+    LoadClosedTabs,
 }
 
 /// Travail demandé par `update`, exécuté hors du thread UI par le `Scheduler`.
@@ -125,6 +131,13 @@ pub enum Effect {
         generation: u64,
         path: PathBuf,
         show_hidden: bool,
+        cancel: CancelToken,
+    },
+    /// Taille des dossiers sélectionnés, sous-dossiers compris ; répond par
+    /// `Msg::DirsMeasured` (totaux partiels réguliers, puis le total).
+    MeasureDirs {
+        serial: u64,
+        dirs: Vec<PathBuf>,
         cancel: CancelToken,
     },
     RunAsAdmin(PathBuf),
